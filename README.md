@@ -36,25 +36,21 @@ git clone https://github.com/Allwinranjithkumar/pharmasynk-.git
 cd pharmasynk-
 ```
 
-### 2. Start with Docker Compose
-```bash
-docker-compose up --build
-```
+### 2. Database
+Install PostgreSQL and create a database named `pcss_data`. The backend scripts connect to it on `localhost:5432`, and the connection settings are near the top of each file in `backend/`.
 
-### 3. Manual Setup (without Docker)
-
-**Backend:**
+### 3. Backend
 ```bash
 cd backend
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-**Frontend:**
+### 4. Frontend
 ```bash
 cd frontend
 npm install
-npm start
+npm run dev
 ```
 
 ---
