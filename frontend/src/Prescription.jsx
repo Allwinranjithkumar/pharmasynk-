@@ -1,23 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import AsyncSelect from 'react-select/async';
-import axios from 'axios';
 
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
-
-const createEmptyRow = () => ({
-  date: new Date().toISOString().slice(0, 10),
-  brand_name: '',
-  generic_name: '',
-  drugbank_id: '', 
-  dose: '',
-  frequency: '',
-  route: '',
-  bf_af: '', 
-  time: '',
-  instructions: ''
-});
+import { api, saveWithAllergyCheck, searchDrugs, showError } from './api';
+import { createEmptyPrescriptionRow as createEmptyRow, formatTime, groupByDay } from './util';
 
 const customSelectStyles = {
   control: (provided) => ({ ...provided, minHeight: '38px', border: '1px solid #ccc', boxShadow: 'none' }),
@@ -45,58 +30,19 @@ function Prescription({
   doctorNotes, 
   setDoctorNotes,
   currentPrescriptionId,
-  setCurrentPrescriptionId,
-  setInteractions,
-  setAdrs,
-  setLabWarnings
+  setCurrentPrescriptionId
 }) {
   
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
 
-  const loadDrugOptions = (inputValue) => {
-    if (inputValue.length < 3) return Promise.resolve([]);
-    return apiClient.get(`/search-drugs?query=${inputValue}`)
-      .then(res => res.data.map(drug => ({ 
-        label: drug.name, 
-        value: drug.name, 
-        id: drug.drugbank_id 
-      })));
-  };
-
-  useEffect(() => {
-    if (localPatientId) loadHistory();
+  const loadHistory = useCallback(() => {
+    api.get(`/patient/${localPatientId}/prescription_history`)
+      .then(res => setHistory(res.data))
+      .catch(showError('Past prescriptions could not be loaded.'));
   }, [localPatientId]);
 
-  const loadHistory = () => {
-    apiClient.get(`/patient/${localPatientId}/prescription_history`)
-      .then(res => setHistory(res.data))
-      .catch(err => console.error(err));
-  };
-
-  const getLocalDateObject = (dateString) => {
-      if (!dateString) return new Date();
-      const utcString = dateString.endsWith('Z') ? dateString : dateString + 'Z';
-      return new Date(utcString);
-  };
-
-  const groupHistoryByDate = (historyItems) => {
-    const sortedItems = [...historyItems].sort((a, b) => 
-        getLocalDateObject(b.created_at) - getLocalDateObject(a.created_at)
-    );
-    
-    const groups = {};
-    sortedItems.forEach(item => {
-      const dateObj = getLocalDateObject(item.created_at);
-      const dateKey = dateObj.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-      
-      if (!groups[dateKey]) {
-        groups[dateKey] = [];
-      }
-      groups[dateKey].push(item);
-    });
-    return groups;
-  };
+  useEffect(loadHistory, [loadHistory]);
 
   const handleRowChange = (index, field, value) => {
     const newRows = [...rows];
@@ -104,21 +50,12 @@ function Prescription({
     setRows(newRows);
   };
 
-  const handleBfAfChange = (index, value) => {
-    const newRows = [...rows];
-    if (newRows[index].bf_af === value) {
-        newRows[index].bf_af = '';
-    } else {
-        newRows[index].bf_af = value;
-    }
-    setRows(newRows);
-  };
+  const handleBfAfChange = (index, value) => handleRowChange(index, 'bf_af', rows[index].bf_af === value ? '' : value);
 
   const handleGenericSelect = (index, option) => {
-    const newRows = [...rows];
-    newRows[index].generic_name = option ? option.label : '';
-    newRows[index].drugbank_id = option ? option.id : '';
-    setRows(newRows);
+    setRows(rows.map((row, i) => (
+      i === index ? { ...row, generic_name: option?.label || '', drugbank_id: option?.id || '' } : row
+    )));
   };
 
   const addRow = () => setRows([...rows, createEmptyRow()]);
@@ -126,7 +63,6 @@ function Prescription({
     if (rows.length > 1) setRows(rows.filter((_, i) => i !== index));
   };
 
-  // --- CLEAR INTERACTIONS ON NEW PRESCRIPTION ---
   const handleNewPrescription = () => {
       if (rows.some(r => r.generic_name) && window.confirm("Start a fresh prescription? Any unsaved changes to the current form will be lost.") === false) {
           return;
@@ -134,88 +70,49 @@ function Prescription({
       setRows([createEmptyRow()]);
       setDoctorNotes('');
       setCurrentPrescriptionId(null); 
-      // Clear Clinical Data
-      setInteractions([]);
-      setAdrs([]);
-      setLabWarnings([]);
+      setActiveMedications([]);
       window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSave = (targetTab = null) => {
+  const handleSave = async (targetTab = null) => {
     if (!localPatientId) return;
     const validRows = rows.filter(r => r.generic_name);
     if (validRows.length === 0) {
       alert("Please add at least one drug with a Generic Name.");
       return;
     }
-
-    setIsLoading(true);
-    const payload = { items: validRows, doctor_notes: doctorNotes };
-
-    let apiCall;
-    if (currentPrescriptionId) {
-        apiCall = apiClient.put(`/prescription/${currentPrescriptionId}`, payload);
-    } else {
-        apiCall = apiClient.post(`/patient/${localPatientId}/prescription`, payload);
+    if (rows.some(r => !r.generic_name && (r.brand_name || r.dose || r.instructions))) {
+      alert("One row has details but no Generic Name. Choose the drug, or remove the row.");
+      return;
     }
 
-    apiCall
-      .then(async (res) => {
-        if (!currentPrescriptionId) {
-            setCurrentPrescriptionId(res.data.prescription_id);
-        }
-
-        alert(currentPrescriptionId ? "Prescription Updated!" : "Prescription Saved!");
-        loadHistory();
-        setIsLoading(false);
-        
-        const fullMedsList = validRows.map(r => ({
-           ...r,
-           name: r.generic_name, 
-           drugbank_id: r.drugbank_id
-        }));
-        setActiveMedications(fullMedsList);
-
-        if (targetTab === 'plan') {
-            // Auto-run checks if moving to Plan
-            try {
-                const drugIds = validRows.map(r => r.drugbank_id).filter(id => id);
-                if (drugIds.length > 1) {
-                    const interactRes = await apiClient.post('/interact', { drugbank_ids: drugIds });
-                    setInteractions(interactRes.data.interactions || []);
-                    setAdrs(interactRes.data.adrs || []);
-                } else {
-                    setInteractions([]); 
-                    setAdrs([]);
-                }
-                try {
-                    const labRes = await apiClient.post('/check-labs', { patient_id: localPatientId, meds: validRows });
-                    setLabWarnings(labRes.data.warnings || []);
-                } catch (e) {
-                    setLabWarnings([]); 
-                }
-            } catch (error) {
-                console.error("Auto-check failed:", error);
-            }
-        }
-
-        if (targetTab) {
-            setTimeout(() => setActiveTab(targetTab), 500);
-        } else {
-            // --- CLEAR INTERACTIONS ON SAVE/RESET ---
-            setRows([createEmptyRow()]);
-            setDoctorNotes('');
-            setCurrentPrescriptionId(null);
-            setInteractions([]);
-            setAdrs([]);
-            setLabWarnings([]);
-        }
-      })
-      .catch(err => {
-        console.error(err);
-        setIsLoading(false);
-        alert("Error saving prescription.");
+    setIsLoading(true);
+    try {
+      const res = await saveWithAllergyCheck((allergy_override) => {
+        const payload = { items: validRows, doctor_notes: doctorNotes, allergy_override };
+        return currentPrescriptionId
+          ? api.put(`/prescription/${currentPrescriptionId}`, payload)
+          : api.post(`/patient/${localPatientId}/prescription`, payload);
       });
+      if (!res) return; // stopped at the allergy alert
+
+      // Changing this also starts the safety check
+      setActiveMedications(validRows.map(r => ({ ...r, name: r.generic_name })));
+      loadHistory();
+      alert(currentPrescriptionId ? "Prescription Updated!" : "Prescription Saved!");
+      if (targetTab) {
+        setCurrentPrescriptionId(res.data.prescription_id);
+        setActiveTab(targetTab);
+      } else {
+        setRows([createEmptyRow()]);
+        setDoctorNotes('');
+        setCurrentPrescriptionId(null);
+      }
+    } catch (error) {
+      showError('The prescription was not saved.')(error);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleLoadPast = (prescription) => {
@@ -229,7 +126,7 @@ function Prescription({
 
   const handleDelete = (id) => {
       if (window.confirm("Are you sure you want to delete this prescription history?")) {
-          apiClient.delete(`/prescription/${id}`)
+          api.delete(`/prescription/${id}`)
             .then(() => {
                 setHistory(history.filter(h => h.prescription_id !== id));
                 if (currentPrescriptionId === id) {
@@ -238,15 +135,9 @@ function Prescription({
                     setDoctorNotes('');
                 }
             })
-            .catch(err => {
-                console.error("Error deleting prescription:", err);
-                alert("Failed to delete.");
-            });
+            .catch(showError('The prescription was not deleted.'));
       }
   };
-
-  const groupedHistory = groupHistoryByDate(history);
-  const sortedDates = Object.keys(groupedHistory).sort((a, b) => new Date(b) - new Date(a));
 
   return (
     <div className="prescription-container">
@@ -305,7 +196,7 @@ function Prescription({
                   </td>
                   <td style={{padding: '8px', verticalAlign: 'top'}}>
                     <AsyncSelect
-                      loadOptions={loadDrugOptions}
+                      loadOptions={searchDrugs}
                       onChange={opt => handleGenericSelect(index, opt)}
                       value={row.generic_name ? { label: row.generic_name, value: row.generic_name } : null}
                       styles={customSelectStyles}
@@ -389,18 +280,18 @@ function Prescription({
             <p style={{color:'#888', fontStyle: 'italic'}}>No prescription history found for this patient.</p>
         ) : (
             <div className="history-list">
-              {sortedDates.map(dateKey => (
+              {groupByDay(history).map(([dateKey, items]) => (
                 <div key={dateKey} style={{marginBottom: '30px'}}>
                   <h4 style={{backgroundColor: '#e2e8f0', padding: '8px 12px', borderRadius: '4px', color: '#2c3e50', borderLeft: '5px solid #3498db', margin: '0 0 15px 0'}}>
                     {dateKey}
                   </h4>
 
                   <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '20px'}}>
-                    {groupedHistory[dateKey].map(p => (
+                    {items.map(p => (
                         <div key={p.prescription_id} className="history-card" style={{backgroundColor: '#fff', border: '1px solid #ddd', padding: '15px', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.05)'}}>
                             <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px'}}>
                                 <strong style={{color: '#2980b9', fontSize: '1.1em'}}>
-                                    {getLocalDateObject(p.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', hour12: true})}
+                                    {formatTime(p.created_at)}
                                 </strong>
                                 <span style={{fontSize: '0.85em', backgroundColor: '#eef2f3', padding: '4px 8px', borderRadius: '4px', fontWeight: 'bold'}}>{p.items.length} Drugs</span>
                             </div>
@@ -408,6 +299,7 @@ function Prescription({
                             <p style={{fontSize: '0.9em', color: '#666', marginBottom: '15px', height: '40px', overflow: 'hidden', textOverflow: 'ellipsis'}}>
                                 {p.doctor_notes || "No notes provided."}
                             </p>
+                            {p.allergy_override && <p className="notice notice-warning"><strong>Saved despite an allergy alert:</strong> {p.allergy_override}</p>}
                             
                             <div style={{display: 'flex', gap: '10px'}}>
                                 <button onClick={() => handleLoadPast(p)} className="edit-btn" style={{flex: 1, textAlign: 'center', padding: '8px'}}>Load</button>

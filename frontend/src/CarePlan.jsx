@@ -1,32 +1,8 @@
-import React, { useState } from 'react';
-import axios from 'axios';
+import { useState } from 'react';
 
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
-
-const MOCK_PHARMACIST = "Dr. Pharmacist";
-
-const getSeverityProps = (severity) => {
-  const sev = String(severity).toLowerCase();
-  if (sev.includes('contraindicated')) return { class: 'severity-contra', text: 'Contraindicated' };
-  if (sev.includes('major')) return { class: 'severity-major', text: 'Major' };
-  if (sev.includes('moderate')) return { class: 'severity-moderate', text: 'Moderate' };
-  if (sev.includes('minor')) return { class: 'severity-minor', text: 'Minor' };
-  return { class: 'severity-unknown', text: 'Unknown' };
-};
-
-const getLabSeverity = (warning) => {
-  const text = (warning.description + ' ' + warning.lab_test_name).toLowerCase();
-  if (
-    text.includes('failure') || text.includes('toxicity') || text.includes('nephrotoxic') || 
-    text.includes('hepatotoxic') || text.includes('rhabdomyolysis') || 
-    text.includes('severe') || text.includes('pancytopenia')
-  ) {
-    return { class: 'severity-major', label: 'Major Risk' };
-  }
-  return { class: 'severity-moderate', label: 'Moderate Risk' };
-};
+import { api, showError } from './api';
+import { InteractionList, LabWarningList, SafetyAlerts } from './Safety';
+import { allergyText, formatTime, groupByDay, severityOf } from './util';
 
 const formatDateDDMMYYYY = (dateString) => {
   if (!dateString) return '-';
@@ -43,19 +19,15 @@ function CarePlan({
   pastPlans, 
   setPastPlans,
   activeMedications,
-  interactions,
-  adrs,
-  labWarnings,
+  check,
   doctorNotes,
   patientProfile,
   emrId,
-  setInteractions,
-  setAdrs,
-  setLabWarnings,
   setActiveMedications,
   setDoctorNotes 
 }) {
   
+  const { interactions, adrs, lab_warnings: labWarnings } = check;
   const [note, setNote] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [expandedPlanId, setExpandedPlanId] = useState(null);
@@ -67,29 +39,6 @@ function CarePlan({
   const displayInteractions = sourceData ? (sourceData.interactions || []) : interactions;
   const displayLabWarnings = sourceData ? (sourceData.lab_warnings || []) : labWarnings;
   const displayDoctorNotes = sourceData ? (sourceData.doctor_notes || '') : doctorNotes;
-
-  const getLocalDateObject = (dateString) => {
-      if (!dateString) return new Date();
-      const utcString = dateString.endsWith('Z') ? dateString : dateString + 'Z';
-      return new Date(utcString);
-  };
-
-  const groupPlansByDate = (plans) => {
-    const sortedPlans = [...plans].sort((a, b) => 
-        getLocalDateObject(b.created_at) - getLocalDateObject(a.created_at)
-    );
-    
-    const groups = {};
-    sortedPlans.forEach(plan => {
-      const dateObj = getLocalDateObject(plan.created_at);
-      const dateKey = dateObj.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-      if (!groups[dateKey]) {
-        groups[dateKey] = [];
-      }
-      groups[dateKey].push(plan);
-    });
-    return groups;
-  };
 
   const handleEditClick = (plan) => {
     setEditingPlan(plan); 
@@ -105,7 +54,7 @@ function CarePlan({
 
   const handleDeleteClick = (planId) => {
     if (window.confirm("Are you sure you want to delete this pharmacotherapy care plan note?")) {
-      apiClient.delete(`/careplan/${planId}`)
+      api.delete(`/careplan/${planId}`)
         .then(() => {
           setPastPlans(pastPlans.filter(p => p.plan_id !== planId));
           if (editingPlan && editingPlan.plan_id === planId) {
@@ -113,10 +62,7 @@ function CarePlan({
               setNote('');
           }
         })
-        .catch(err => {
-          console.error("Error deleting plan:", err);
-          alert("Failed to delete plan.");
-        });
+        .catch(showError('The plan was not deleted.'));
     }
   };
 
@@ -127,21 +73,15 @@ function CarePlan({
           const hasNote = note && note.trim().length > 0;
           const hasMeds = activeMedications && activeMedications.length > 0;
           const hasDocNotes = doctorNotes && doctorNotes.trim().length > 0;
-          const hasWarnings = (interactions && interactions.length > 0) || 
-                              (adrs && adrs.length > 0) || 
-                              (labWarnings && labWarnings.length > 0);
 
-          if (!hasNote && !hasMeds && !hasWarnings && !hasDocNotes) {
+          if (!hasNote && !hasMeds && !hasDocNotes) {
               return; 
           }
 
           if (window.confirm("Discard draft? This will clear the entire form, including the prescription context and doctor's notes.")) {
               setNote('');
-              if (setActiveMedications) setActiveMedications([]);
-              if (setDoctorNotes) setDoctorNotes('');
-              if (setInteractions) setInteractions([]);
-              if (setAdrs) setAdrs([]);
-              if (setLabWarnings) setLabWarnings([]);
+              setActiveMedications([]);
+              setDoctorNotes('');
           }
       }
   };
@@ -157,61 +97,41 @@ function CarePlan({
       return;
     }
     
-    setIsLoading(true);
-    
-    let snapshot;
-    if (editingPlan) {
-        snapshot = editingPlan.plan_data.snapshot_data; 
-    } else {
-        snapshot = {
-            active_medications: activeMedications,
-            interactions: interactions,
-            adrs: adrs,
-            lab_warnings: labWarnings,
-            doctor_notes: doctorNotes
-        };
-    }
-
-    const planPayload = {
-      plan_note: note,
-      pharmacist_name: MOCK_PHARMACIST,
-      snapshot_data: snapshot 
+    // An edit keeps what was known when the plan was written
+    const oldSnapshot = editingPlan?.plan_data?.snapshot_data;
+    const empty = { active_medications: [], interactions: [], adrs: [], lab_warnings: [], checks_completed: false };
+    const snapshot = editingPlan ? (oldSnapshot || empty) : {
+      active_medications: activeMedications,
+      interactions,
+      adrs,
+      lab_warnings: labWarnings,
+      allergy: check.allergy,
+      not_checked: check.not_checked,
+      checks_completed: check.status === 'ok',
+      doctor_notes: doctorNotes,
     };
 
-    if (editingPlan) {
-      apiClient.put(`/careplan/${editingPlan.plan_id}`, planPayload)
-      .then(response => {
-        setPastPlans(pastPlans.map(p => 
-          p.plan_id === editingPlan.plan_id ? response.data : p
-        ));
-        handleCancelEdit(); 
-        setIsLoading(false);
-        alert("Pharmacotherapy Plan updated!");
+    setIsLoading(true);
+    const plan = { plan_note: note, snapshot_data: snapshot };
+    const request = editingPlan
+      ? api.put(`/careplan/${editingPlan.plan_id}`, plan)
+      : api.post(`/careplan/${localPatientId}`, plan);
+    request
+      .then(({ data }) => {
+        if (editingPlan) {
+          setPastPlans(pastPlans.map(p => (p.plan_id === data.plan_id ? data : p)));
+          handleCancelEdit();
+          alert("Pharmacotherapy Plan updated!");
+        } else {
+          setPastPlans([data, ...pastPlans]);
+          setNote('');
+          setActiveMedications([]);
+          setDoctorNotes('');
+          alert("Pharmacotherapy Plan saved!");
+        }
       })
-      .catch(error => {
-        console.error("Error updating plan:", error);
-        setIsLoading(false);
-      });
-
-    } else {
-      apiClient.post(`/careplan/${localPatientId}`, planPayload)
-      .then(response => {
-        setPastPlans([response.data, ...pastPlans]);
-        setNote('');
-        setIsLoading(false);
-        alert("Pharmacotherapy Plan saved!");
-
-        if(setInteractions) setInteractions([]);
-        if(setAdrs) setAdrs([]);
-        if(setLabWarnings) setLabWarnings([]);
-        if(setActiveMedications) setActiveMedications([]);
-        if(setDoctorNotes) setDoctorNotes('');
-      })
-      .catch(error => {
-        console.error("Error saving plan:", error);
-        setIsLoading(false);
-      });
-    }
+      .catch(showError('The plan was not saved.'))
+      .finally(() => setIsLoading(false));
   };
 
   const toggleDetails = (planId) => {
@@ -225,9 +145,6 @@ function CarePlan({
   const handlePrint = () => {
     window.print();
   };
-
-  const groupedPlans = groupPlansByDate(pastPlans);
-  const sortedDates = Object.keys(groupedPlans).sort((a, b) => new Date(b) - new Date(a));
 
   return (
     <div className="care-plan-container">
@@ -255,9 +172,9 @@ function CarePlan({
         <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px', padding: '15px', backgroundColor: '#f8f9fa', border: '1px solid #ddd', marginBottom: '20px'}}>
             <div><strong>Patient Name:</strong> {patientProfile?.first_name} {patientProfile?.last_name}</div>
             <div><strong>MRN / ID:</strong> {emrId}</div>
-            <div><strong>Age/Sex:</strong> {patientProfile?.age} / {patientProfile?.sex}</div>
-            <div><strong>Weight:</strong> {patientProfile?.weight_kg} kg</div>
-            <div style={{gridColumn: 'span 2'}}><strong>Allergies:</strong> {patientProfile?.allergies || 'NKA'}</div>
+            <div><strong>Age/Sex:</strong> {patientProfile?.age ?? 'Not recorded'} / {patientProfile?.sex || 'Not recorded'}</div>
+            <div><strong>Weight:</strong> {patientProfile?.weight_kg != null ? `${patientProfile.weight_kg} kg` : 'Not recorded'}</div>
+            <div style={{gridColumn: 'span 2'}}><strong>Allergies:</strong> {allergyText(patientProfile)}</div>
             <div style={{gridColumn: 'span 2'}}><strong>Diagnosis:</strong> {patientProfile?.diagnosis || 'N/A'}</div>
         </div>
         <h4 style={{borderBottom: '1px solid #ccc', paddingBottom: '5px'}}>1. Current Medications</h4>
@@ -275,7 +192,7 @@ function CarePlan({
             <tbody>
                 {displayMeds.map((med, i) => (
                     <tr key={i} style={{borderBottom: '1px solid #eee'}}>
-                        <td style={{padding:'5px'}}>{med.name} <br/> <span style={{fontSize:'0.8em', color:'#666'}}>({med.brand_name})</span></td>
+                        <td style={{padding:'5px'}}>{med.name} {med.brand_name && <><br/> <span style={{fontSize:'0.8em', color:'#666'}}>({med.brand_name})</span></>}</td>
                         <td style={{padding:'5px'}}>{med.dose}</td>
                         <td style={{padding:'5px'}}>{med.frequency}</td>
                         <td style={{padding:'5px'}}>{med.route} {med.bf_af ? `(${med.bf_af})` : ''}</td>
@@ -306,11 +223,13 @@ function CarePlan({
                 <h4 style={{margin: 0, color: '#334155'}}>Current Prescription Context</h4>
                 {(displayInteractions.length > 0 || displayLabWarnings.length > 0) && (
                     <div style={{display: 'flex', gap: '10px'}}>
-                        {displayInteractions.length > 0 && <span className="severity-badge-small severity-major">{displayInteractions.length} Interactions</span>}
+                        {displayInteractions.length > 0 && <span className="severity-badge-small severity-unknown">{displayInteractions.length} Interactions</span>}
                         {displayLabWarnings.length > 0 && <span className="severity-badge-small severity-moderate">{displayLabWarnings.length} Lab Risks</span>}
                     </div>
                 )}
             </div>
+
+            {!editingPlan && activeMedications.length > 0 && <div style={{padding: '15px 15px 3px'}}><SafetyAlerts check={check} /></div>}
 
             {displayDoctorNotes && (
               <div style={{padding: '15px', backgroundColor: '#fffbeb', borderBottom: '1px solid #e2e8f0'}}>
@@ -379,7 +298,7 @@ function CarePlan({
             🖨 Print Record
           </button>
           
-          <button onClick={handleSaveOrUpdateNote} disabled={isLoading} className="save-btn">
+          <button onClick={handleSaveOrUpdateNote} disabled={isLoading || (!editingPlan && check.status === 'loading')} className="save-btn">
             {isLoading ? 'Saving...' : (editingPlan ? 'Update Pharmacotherapy Plan' : 'Save Pharmacotherapy Plan')}
           </button>
 
@@ -415,13 +334,13 @@ function CarePlan({
         )}
         
         <div className="history-list">
-          {sortedDates.map(dateKey => (
+          {groupByDay(pastPlans).map(([dateKey, plans]) => (
             <div key={dateKey} style={{marginBottom: '30px'}}>
               <h4 style={{backgroundColor: '#e2e8f0', padding: '8px 12px', borderRadius: '4px', color: '#2c3e50', borderLeft: '5px solid #3498db', margin: '0 0 15px 0'}}>
                 {dateKey}
               </h4>
 
-              {groupedPlans[dateKey].map(plan => {
+              {plans.map(plan => {
                 let noteText = "Note not found.";
                 let snapshot = null;
                 
@@ -436,23 +355,15 @@ function CarePlan({
                 
                 const isExpanded = expandedPlanId === plan.plan_id;
 
-                const majorInteractions = snapshot?.interactions?.filter(i => {
-                    const s = getSeverityProps(i.severity);
-                    return s.class === 'severity-major' || s.class === 'severity-contra';
-                }) || [];
-                const moderateInteractions = snapshot?.interactions?.filter(i => {
-                    const s = getSeverityProps(i.severity);
-                    return s.class !== 'severity-major' && s.class !== 'severity-contra';
-                }) || [];
-                const majorLabs = snapshot?.lab_warnings?.filter(l => getLabSeverity(l).class === 'severity-major') || [];
-                const moderateLabs = snapshot?.lab_warnings?.filter(l => getLabSeverity(l).class !== 'severity-major') || [];
+                const majorCount = (snapshot?.interactions || [])
+                  .filter(i => ['severity-major', 'severity-contra'].includes(severityOf(i).class)).length;
 
                 return (
                   <div key={plan.plan_id} className="history-card" style={{marginLeft: '10px', borderLeft: '2px solid #ddd'}}>
                     <div className="history-card-header">
                       <div>
                         <strong style={{fontSize: '1.1em', color: '#2980b9'}}>
-                            {getLocalDateObject(plan.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', hour12: true})}
+                            {formatTime(plan.created_at)}
                         </strong>
                         <br/>
                         <span style={{fontSize: '0.9em', color: '#555'}}>by {plan.pharmacist_name}</span>
@@ -485,7 +396,7 @@ function CarePlan({
                       <div className="snapshot-summary" style={{marginTop: '15px'}}>
                         <ul>
                           <li>{snapshot.active_medications?.length || 0} Meds Reviewed</li>
-                          <li>{snapshot.interactions?.length || 0} Interactions ({majorInteractions.length} Major)</li>
+                          <li>{snapshot.interactions?.length || 0} Interactions ({majorCount} rated major or contraindicated)</li>
                           <li>{snapshot.lab_warnings?.length || 0} Lab Warnings</li>
                         </ul>
                         <button onClick={() => toggleDetails(plan.plan_id)} className="details-btn" style={{ fontWeight: 'bold' }}>
@@ -499,9 +410,15 @@ function CarePlan({
                             <h4 style={{marginTop: 0, color: '#334155', borderBottom: '2px solid #e2e8f0', paddingBottom: '10px'}}>Clinical Context (At Time of Note)</h4>
                             {snapshot.doctor_notes && (<div style={{marginBottom: '20px', padding: '10px', backgroundColor: '#fffbeb', border: '1px solid #f0e68c', borderRadius: '4px'}}><strong style={{display: 'block', fontSize: '0.9em', color: '#d35400'}}>Doctor's Notes (Snapshot):</strong><p style={{margin: '5px 0 0 0', fontSize: '0.95em', fontStyle: 'italic'}}>{snapshot.doctor_notes}</p></div>)}
                             <div style={{marginBottom: '25px'}}><strong style={{display: 'block', marginBottom: '8px', color:'#2c3e50'}}>Prescription at Time of Plan:</strong>{snapshot.active_medications?.length > 0 ? (<div style={{display: 'flex', flexDirection: 'column', gap: '5px'}}>{snapshot.active_medications.map((med, i) => (<div key={i} style={{fontSize: '0.9em', padding: '6px', background: 'white', border: '1px solid #ddd', borderRadius:'4px'}}><strong>{med.name}</strong> {med.dose && ` - ${med.dose}`} {med.frequency && ` ${med.frequency}`} {med.route && ` (${med.route})`} {med.bf_af === 'Before' && ' [BF]'} {med.bf_af === 'After' && ' [AF]'}</div>))}</div>) : <span style={{color: '#666'}}>No meds recorded.</span>}</div>
-                            {/* Detailed Groups Logic */}
-                            <div style={{marginBottom: '25px'}}><strong style={{display: 'block', marginBottom: '10px', fontSize:'1.05em'}}>Interactions Detected:</strong>{snapshot.interactions?.length === 0 && <span style={{color: '#666'}}>None detected.</span>}{majorInteractions.length > 0 && (<div style={{marginBottom: '15px'}}><h5 style={{margin: '0 0 8px 0', color: '#c0392b', fontSize: '0.95em'}}>Major / Contraindicated</h5><div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>{majorInteractions.map((inter, idx) => { const severity = getSeverityProps(inter.severity); return (<div key={`maj-${idx}`} className={`interaction-card ${severity.class}`} style={{padding: '10px', borderLeftWidth: '5px'}}><span className="severity-badge" style={{fontSize: '0.7em'}}>{severity.text}</span><strong style={{display:'block', marginBottom: '4px'}}>{inter.drug_1_name} & {inter.drug_2_name}</strong><p style={{margin: 0, fontSize: '0.85em', color: '#333'}}>{inter.description}</p></div>); })}</div></div>)}{moderateInteractions.length > 0 && (<div><h5 style={{margin: '0 0 8px 0', color: '#d35400', fontSize: '0.95em'}}>Moderate / Minor</h5><div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>{moderateInteractions.map((inter, idx) => { const severity = getSeverityProps(inter.severity); return (<div key={`mod-${idx}`} className={`interaction-card ${severity.class}`} style={{padding: '10px'}}><span className="severity-badge" style={{fontSize: '0.7em'}}>{severity.text}</span><strong style={{display:'block', marginBottom: '4px'}}>{inter.drug_1_name} & {inter.drug_2_name}</strong><p style={{margin: 0, fontSize: '0.85em', color: '#333'}}>{inter.description}</p></div>); })}</div></div>)}</div>
-                            <div><strong style={{display: 'block', marginBottom: '10px', fontSize:'1.05em'}}>Drug-Lab Warnings:</strong>{snapshot.lab_warnings?.length === 0 && <span style={{color: '#666'}}>None detected.</span>}{majorLabs.length > 0 && (<div style={{marginBottom: '15px'}}><h5 style={{margin: '0 0 8px 0', color: '#c0392b', fontSize: '0.95em'}}>Major Risk</h5><div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>{majorLabs.map((lab, idx) => { const severityProps = getLabSeverity(lab); return (<div key={`ml-${idx}`} className={`interaction-card ${severityProps.class}`} style={{padding: '10px', borderLeftWidth: '5px'}}><span className="severity-badge" style={{fontSize: '0.7em'}}>{severityProps.label}</span><strong style={{display:'block', marginBottom: '4px'}}>{lab.drug_name} ({lab.lab_test_name})</strong><p style={{margin: 0, fontSize: '0.85em', color: '#333'}}>{lab.description}</p></div>); })}</div></div>)}{moderateLabs.length > 0 && (<div><h5 style={{margin: '0 0 8px 0', color: '#d35400', fontSize: '0.95em'}}>Moderate Risk</h5><div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>{moderateLabs.map((lab, idx) => { const severityProps = getLabSeverity(lab); return (<div key={`mol-${idx}`} className={`interaction-card ${severityProps.class}`} style={{padding: '10px'}}><span className="severity-badge" style={{fontSize: '0.7em'}}>{severityProps.label}</span><strong style={{display:'block', marginBottom: '4px'}}>{lab.drug_name} ({lab.lab_test_name})</strong><p style={{margin: 0, fontSize: '0.85em', color: '#333'}}>{lab.description}</p></div>); })}</div></div>)}</div>
+                            {snapshot.checks_completed
+                              ? <SafetyAlerts check={{ ...snapshot, status: 'ok' }} />
+                              : <div className="notice notice-warning">There is no record that the safety check was complete when this plan was written. An empty list below does not mean that nothing was found.</div>}
+                            <strong>Interactions:</strong>
+                            {!snapshot.interactions?.length && <p>None listed.</p>}
+                            <InteractionList interactions={snapshot.interactions || []} />
+                            <strong>Drug-Lab Warnings:</strong>
+                            {!snapshot.lab_warnings?.length && <p>None listed.</p>}
+                            <LabWarningList warnings={snapshot.lab_warnings || []} />
                         </div>
                     )}
                   </div>

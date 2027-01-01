@@ -1,7 +1,30 @@
-version: '3.8'
+# docker compose up --build, then open http://localhost:8000
+# Starts with made-up drugs and patients. Sign in as demo / demo-pharmacist.
 services:
-  # PostgreSQL service removed; using local PostgreSQL instance.
-  # Add other services (e.g., backend, frontend) here as needed.
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pharmasynk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only}
+      POSTGRES_DB: pcss_data
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pharmasynk -d pcss_data"]
+      interval: 3s
+      retries: 20
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pharmasynk:${POSTGRES_PASSWORD:-local-only}@db:5432/pcss_data
+      DEMO_DATA: ${DEMO_DATA:-true}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    # Only reachable from this computer
+    ports: ["127.0.0.1:8000:8000"]
 
 volumes:
-  # No internal PostgreSQL volumes needed.
+  db-data:

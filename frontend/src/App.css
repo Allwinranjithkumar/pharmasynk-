@@ -1354,3 +1354,23 @@ tr:hover td { background-color: #f8fafc; }
   transition: all 0.2s ease;
 }
 .btn-open-full:hover { background: #f8fafc; border-color: var(--primary); color: var(--primary); }
+
+/* Notices and safety messages */
+.interaction-card .severity-badge { margin-right: 8px; }
+.site-notice { background: #1e293b; color: white; padding: 8px 16px; text-align: center; font-size: 0.9rem; }
+.site-notice.demo { background: #fde68a; color: #78350f; }
+.notice { padding: 12px 16px; margin: 0 0 12px; border-radius: 8px; border: 1px solid; }
+.notice p { margin: 4px 0 0; }
+.notice-danger { background: #fef2f2; border-color: #dc2626; color: #991b1b; }
+.notice-warning { background: #fffbeb; border-color: #d97706; color: #78350f; }
+.notice-info { background: #f0f9ff; border-color: #0284c7; color: #075985; }
+.notice button { margin-left: 10px; }
+.medication-review-container-grid > .full-row { grid-column: 1 / -1; }
+.login-box { max-width: 380px; margin: 60px auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }
+.login-box label { display: block; margin: 14px 0; font-weight: 600; }
+.login-box input { width: 100%; margin-top: 6px; }
+.login-box input[type="password"] { padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 1rem; }
+.login-box .btn-primary { width: 100%; margin-top: 10px; }
+.user-bar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 0 0 12px; }
+.change-data { max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: #f8fafc; padding: 10px; font-size: 0.8rem; }
+@media print { .site-notice, .user-bar { display: none; } }

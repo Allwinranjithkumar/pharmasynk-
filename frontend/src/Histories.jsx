@@ -1,9 +1,5 @@
-import React, { useState } from 'react';
-import axios from 'axios';
-
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
+import { useState } from 'react';
+import { api, showError } from './api';
 
 function Histories({ localPatientId, formData, setFormData }) {
   const [isLoading, setIsLoading] = useState(false);
@@ -23,15 +19,10 @@ function Histories({ localPatientId, formData, setFormData }) {
 
   const handleSave = () => {
     setIsLoading(true);
-    apiClient.put(`/patient/${localPatientId}/history`, formData)
-      .then(response => {
-        setIsLoading(false);
-        alert("History saved successfully!");
-      })
-      .catch(error => {
-        console.error("Error saving history:", error);
-        setIsLoading(false);
-      });
+    api.put(`/patient/${localPatientId}/history`, formData)
+      .then(() => alert("History saved successfully!"))
+      .catch(showError('The history was not saved.'))
+      .finally(() => setIsLoading(false));
   };
 
   return (
@@ -92,16 +83,7 @@ function Histories({ localPatientId, formData, setFormData }) {
               />
             </div>
             
-            <div className="form-group-premium allergy-group">
-              <label>⚠️ Drug/Food & Other Allergies</label>
-              <textarea 
-                name="allergies" 
-                value={formData.allergies} 
-                onChange={handleChange} 
-                rows="2"
-                placeholder="List any known allergies to medications or food..."
-              />
-            </div>
+            <p>Allergies are recorded on the Profile tab.</p>
 
           </div>
         </div>
@@ -116,6 +98,7 @@ function Histories({ localPatientId, formData, setFormData }) {
             <div className="form-group-premium">
               <label>Alcohol Consumption</label>
               <select name="alcohol" value={formData.social_history.alcohol} onChange={handleSocialChange}>
+                <option value="">Not recorded</option>
                 <option value="N">No</option>
                 <option value="Y">Yes</option>
                 <option value="Ex">Ex-alcoholic</option>
@@ -125,6 +108,7 @@ function Histories({ localPatientId, formData, setFormData }) {
             <div className="form-group-premium">
               <label>Smoking Habit</label>
               <select name="smoker" value={formData.social_history.smoker} onChange={handleSocialChange}>
+                <option value="">Not recorded</option>
                 <option value="N">No</option>
                 <option value="Y">Yes</option>
                 <option value="Ex">Ex-smoker</option>
@@ -134,6 +118,7 @@ function Histories({ localPatientId, formData, setFormData }) {
             <div className="form-group-premium">
               <label>Dietary Preference</label>
               <select name="diet" value={formData.social_history.diet} onChange={handleSocialChange}>
+                <option value="">Not recorded</option>
                 <option value="veg">Vegetarian</option>
                 <option value="non-veg">Non-Vegetarian</option>
               </select>
