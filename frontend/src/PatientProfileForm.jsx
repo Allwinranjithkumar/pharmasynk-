@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
-import axios from 'axios';
+import { useState } from 'react';
+import { api, showError } from './api';
 
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
+const numberOrNull = (value) => (value === '' || value == null ? null : Number(value));
 
 // --- FORCE WHITE STYLES ---
 const cleanInputStyle = {
@@ -17,7 +15,7 @@ const cleanInputStyle = {
     fontFamily: 'inherit'
 };
 
-function PatientProfileForm({ patient, setPatient, localPatientId }) {
+function PatientProfileForm({ patient, setPatient, onSaved, localPatientId }) {
   const [isSaving, setIsSaving] = useState(false);
 
   // Handle Input Changes
@@ -29,15 +27,20 @@ function PatientProfileForm({ patient, setPatient, localPatientId }) {
     if (!localPatientId) return;
     setIsSaving(true);
     
-    apiClient.put(`/patient/${localPatientId}/profile`, patient)
+    const profile = {
+      ...patient,
+      age: numberOrNull(patient.age),
+      weight_kg: numberOrNull(patient.weight_kg),
+      allergies: patient.allergy_status === 'recorded' ? (patient.allergies || '').trim() : null,
+    };
+    api.put(`/patient/${localPatientId}/profile`, profile)
       .then(() => {
+        setPatient(profile);
+        onSaved(profile);
         alert("Patient Profile Updated!");
-        setIsSaving(false);
       })
-      .catch(err => {
-        console.error(err);
-        setIsSaving(false);
-      });
+      .catch(showError('The profile was not saved.'))
+      .finally(() => setIsSaving(false));
   };
 
   if (!patient) return <div>Loading...</div>;
@@ -72,7 +75,7 @@ function PatientProfileForm({ patient, setPatient, localPatientId }) {
           <input 
             name="age" 
             type="number" 
-            value={patient.age || ''} 
+            value={patient.age ?? ''} 
             onChange={handleChange} 
             style={cleanInputStyle} 
           />
@@ -98,7 +101,7 @@ function PatientProfileForm({ patient, setPatient, localPatientId }) {
           <input 
             name="weight_kg" 
             type="number" 
-            value={patient.weight_kg || ''} 
+            value={patient.weight_kg ?? ''} 
             onChange={handleChange} 
             style={cleanInputStyle} 
           />
@@ -117,15 +120,23 @@ function PatientProfileForm({ patient, setPatient, localPatientId }) {
         </div>
 
         <div className="form-group full-width">
-          <label>Allergies:</label>
-          <textarea 
-            name="allergies" 
-            value={patient.allergies || ''} 
-            onChange={handleChange} 
-            rows="2" 
-            placeholder="Enter known drug/food allergies..."
-            style={cleanInputStyle}
-          />
+          <label htmlFor="allergy_status">Allergies:</label>
+          <select id="allergy_status" name="allergy_status" value={patient.allergy_status} onChange={handleChange} style={cleanInputStyle}>
+            <option value="not_asked">Not asked yet</option>
+            <option value="none_known">Asked: no known allergies</option>
+            <option value="recorded">Has allergies (list them)</option>
+          </select>
+          {patient.allergy_status === 'recorded' && (
+            <textarea
+              name="allergies"
+              aria-label="List of allergies"
+              value={patient.allergies || ''}
+              onChange={handleChange}
+              rows="2"
+              placeholder="Separate with commas, e.g. Penicillin (rash), sulfa drugs"
+              style={{...cleanInputStyle, marginTop: '8px'}}
+            />
+          )}
         </div>
       </div>
 

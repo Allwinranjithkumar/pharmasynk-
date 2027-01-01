@@ -1,9 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
+import { useCallback, useEffect, useState } from 'react';
+import { api, showError } from './api';
+import { LabWarningList, SafetyAlerts } from './Safety';
+import { formatDate } from './util';
 
 // --- 1. DEFINE ALL FIELDS ---
 const LAB_SECTIONS = {
@@ -118,20 +116,27 @@ const DB_TO_FORM_MAP = {
   'CK Total': ['ck_total']
 };
 
-const getLabSeverity = (warning) => {
-  const text = (warning.description + ' ' + warning.lab_test_name).toLowerCase();
-  if (
-    text.includes('failure') || 
-    text.includes('toxicity') || 
-    text.includes('nephrotoxic') || 
-    text.includes('hepatotoxic') || 
-    text.includes('rhabdomyolysis') || 
-    text.includes('severe') ||
-    text.includes('pancytopenia')
-  ) {
-    return { class: 'severity-major', label: 'Major Risk' };
-  }
-  return { class: 'severity-moderate', label: 'Moderate Risk' };
+// Only these tests are compared with a range
+const RANGES = {
+  potassium: [3.5, 4.5], sodium: [135, 145], chloride: [96, 106], creatinine: [0.8, 1.25], urea: [14, 40],
+  platelets: [150, 400], wbc: [4, 11], hb: [13, 17], ast_sgot: [5, 38], alt_sgpt: [5, 41], fbs: [70, 110],
+  rbs: [70, 149], bili_t: [0.2, 1.0], alp: [40, 129], ck_total: [39, 308],
+};
+
+/** true, false, or null when the value cannot be judged here. */
+const isAbnormal = (key, value) => {
+  const text = String(value ?? '').replace(/,/g, '').trim();
+  const number = Number(text);
+  if (!text || Number.isNaN(number) || !RANGES[key]) return null;
+  return number < RANGES[key][0] || number > RANGES[key][1];
+};
+
+const summarise = (labData) => {
+  const entered = Object.entries(labData).filter(([, value]) => String(value ?? '').trim());
+  return {
+    abnormal: entered.filter(([key, value]) => isAbnormal(key, value)).map(([key, value]) => `${key}: ${value}`),
+    unjudged: entered.filter(([key, value]) => isAbnormal(key, value) === null).length,
+  };
 };
 
 const generateDefaultState = () => {
@@ -142,9 +147,9 @@ const generateDefaultState = () => {
   return state;
 };
 
-function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarnings }) {
+function LabResults({ localPatientId, check }) {
   
-  const [isLoading, setIsLoading] = useState(false);
+  const labWarnings = check.lab_warnings;
   const [isSaving, setIsSaving] = useState(false);
   const [labValues, setLabValues] = useState(generateDefaultState());
   const [pastLabPanels, setPastLabPanels] = useState([]);
@@ -154,32 +159,13 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
     setLabValues({ ...labValues, [e.target.name]: e.target.value });
   };
 
-  useEffect(() => {
-    const checkLabWarnings = async () => {
-      if (activeMedications.length === 0) {
-        setLabWarnings([]);
-        return;
-      }
-      setIsLoading(true);
-      const drugbank_ids = activeMedications.map(d => d.drugbank_id);
-      try {
-        const response = await apiClient.post('/check-lab-relations', { drugbank_ids });
-        setLabWarnings(response.data);
-      } catch (error) { console.error("Error checking lab relations:", error); }
-      setIsLoading(false);
-    };
-    checkLabWarnings();
-  }, [activeMedications, setLabWarnings]);
-
-  useEffect(() => {
-    if (localPatientId) loadHistory();
+  const loadHistory = useCallback(() => {
+    api.get(`/patient/${localPatientId}/labs`)
+      .then(response => setPastLabPanels(response.data))
+      .catch(showError('Past lab results could not be loaded.'));
   }, [localPatientId]);
 
-  const loadHistory = () => {
-    apiClient.get(`/patient/${localPatientId}/labs`)
-      .then(response => setPastLabPanels(response.data))
-      .catch(error => console.error("Error fetching lab panels:", error));
-  };
+  useEffect(loadHistory, [loadHistory]);
 
   const handleEditClick = (panel) => {
     setEditingPanel(panel);
@@ -189,8 +175,12 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
 
   const handleDeleteClick = (panelId) => {
     if (window.confirm("Delete this lab panel?")) {
-      apiClient.delete(`/labs/${panelId}`)
-        .then(() => setPastLabPanels(pastLabPanels.filter(p => p.lab_panel_id !== panelId)));
+      api.delete(`/labs/${panelId}`)
+        .then(() => {
+          setPastLabPanels(pastLabPanels.filter(p => p.lab_panel_id !== panelId));
+          if (editingPanel?.lab_panel_id === panelId) handleCancelEdit();
+        })
+        .catch(showError('The lab panel was not deleted.'));
     }
   };
 
@@ -200,40 +190,20 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
   };
 
   const handleSaveOrUpdateLabs = () => {
+    if (!Object.values(labValues).some(value => String(value).trim())) {
+      alert("Enter at least one result first.");
+      return;
+    }
     setIsSaving(true);
     const apiCall = editingPanel 
-      ? apiClient.put(`/labs/${editingPanel.lab_panel_id}`, { lab_data: labValues })
-      : apiClient.post(`/patient/${localPatientId}/labs`, { lab_data: labValues });
+      ? api.put(`/labs/${editingPanel.lab_panel_id}`, { lab_data: labValues })
+      : api.post(`/patient/${localPatientId}/labs`, { lab_data: labValues });
 
-    apiCall.then(res => {
+    apiCall.then(() => {
       alert(editingPanel ? "Lab panel updated!" : "Lab panel saved!");
       loadHistory();
       handleCancelEdit();
-      setIsSaving(false);
-    }).catch(err => { console.error(err); setIsSaving(false); });
-  };
-
-  const isAbnormal = (key, value) => {
-    if (!value) return false;
-    const val = parseFloat(value);
-    switch (key) {
-      case 'potassium': return val < 3.5 || val > 4.5;
-      case 'sodium': return val < 135 || val > 145;
-      case 'chloride': return val < 96 || val > 106;
-      case 'creatinine': return val < 0.8 || val > 1.25;
-      case 'urea': return val < 14 || val > 40;
-      case 'platelets': return val < 150 || val > 400;
-      case 'wbc': return val < 4 || val > 11;
-      case 'hb': return val < 13 || val > 17;
-      case 'ast_sgot': return val < 5 || val > 38;
-      case 'alt_sgpt': return val < 5 || val > 41;
-      case 'fbs': return val < 70 || val > 110;
-      case 'rbs': return val < 70 || val > 149;
-      case 'bili_t': return val < 0.2 || val > 1.0;
-      case 'alp': return val < 40 || val > 129;
-      case 'ck_total': return val < 39 || val > 308;
-      default: return false;
-    }
+    }).catch(showError('The lab panel was not saved.')).finally(() => setIsSaving(false));
   };
 
   const isWarningRelevant = (warning) => {
@@ -241,24 +211,11 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
     return relevantKeys.some(key => isAbnormal(key, labValues[key]));
   };
 
-  const majorWarnings = [];
-  const moderateWarnings = [];
-
-  labWarnings.forEach(warning => {
-    const severity = getLabSeverity(warning);
-    const enhancedWarning = { ...warning, ...severity };
-    if (severity.class === 'severity-major') {
-      majorWarnings.push(enhancedWarning);
-    } else {
-      moderateWarnings.push(enhancedWarning);
-    }
-  });
-
   return (
     <div className="lab-results-container">
       <div className="lab-input-panel">
         <h3 style={{marginTop: 0}}>
-          {editingPanel ? `Editing Lab Panel (Saved: ${new Date(editingPanel.created_at).toLocaleDateString()})` : 'New Lab Entry'}
+          {editingPanel ? `Editing Lab Panel (Saved: ${formatDate(editingPanel.created_at)})` : 'New Lab Entry'}
         </h3>
 
         {Object.entries(LAB_SECTIONS).map(([sectionKey, sectionData]) => (
@@ -304,17 +261,12 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
           <h3>Past Lab Results</h3>
           <div className="history-list">
             {pastLabPanels.map(panel => {
-                const abnormals = [];
-                Object.entries(panel.lab_data).forEach(([key, val]) => {
-                    if(isAbnormal(key, val)) {
-                        abnormals.push(`${key}: ${val}`);
-                    }
-                });
-                
+                const { abnormal, unjudged } = summarise(panel.lab_data);
+
                 return (
                   <div key={panel.lab_panel_id} className="history-card">
                     <div className="history-card-header">
-                      <strong>Date: {new Date(panel.created_at).toLocaleDateString()}</strong>
+                      <strong>Date: {formatDate(panel.created_at)}</strong>
                       
                       {/* --- BUTTONS WITH SPACING --- */}
                       <div className="card-actions" style={{display: 'flex', gap: '10px'}}>
@@ -336,13 +288,10 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
                     </div>
                     
                     <div style={{marginTop: '8px', fontSize: '0.9em', color: '#666'}}>
-                        {abnormals.length > 0 ? (
-                            <span style={{color: '#d9534f'}}>
-                                <strong>Abnormal:</strong> {abnormals.join(', ')}
-                            </span>
-                        ) : (
-                            <span style={{color: '#28a745'}}>All values within normal range.</span>
-                        )}
+                        {abnormal.length > 0
+                          ? <span style={{color: '#d9534f'}}><strong>Abnormal:</strong> {abnormal.join(', ')}</span>
+                          : <span>No abnormal values flagged.</span>}
+                        {unjudged > 0 && <span> {unjudged} {unjudged === 1 ? 'result has' : 'results have'} no automatic range check.</span>}
                     </div>
                   </div>
                 );
@@ -353,51 +302,13 @@ function LabResults({ localPatientId, activeMedications, labWarnings, setLabWarn
 
       <div className="interaction-panel">
         <h3>Drug-Lab Decision Support</h3>
-        {isLoading && <p>Checking...</p>}
+        <SafetyAlerts check={check} />
+        {check.status === 'idle' && <p className="no-interactions">No medicines to check. Add them on the Prescription tab.</p>}
+        {check.status === 'ok' && labWarnings.length === 0 && (
+          <p className="no-interactions">The drug database lists no lab effects for the medicines that were checked.</p>
+        )}
         <div className="interaction-results">
-          {labWarnings.length === 0 && !isLoading && (
-            <p className="no-interactions">No known drug-lab relations found.</p>
-          )}
-
-          {majorWarnings.length > 0 && (
-            <div className="interaction-group group-major">
-              <h4 className="group-title">Major Risks</h4>
-              {majorWarnings.map((warning, index) => {
-                const relevant = isWarningRelevant(warning);
-                return (
-                  <div key={`major-${index}`} className={`interaction-card ${warning.class} ${relevant ? 'relevant-warning' : ''}`}>
-                    <span className="severity-badge">{warning.label}</span>
-                    <strong>{warning.drug_name}</strong>
-                    <p>
-                      <strong>Test:</strong> {warning.lab_test_name}<br/>
-                      <strong>Effect:</strong> {warning.effect}<br/>
-                      {warning.description}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {moderateWarnings.length > 0 && (
-            <div className="interaction-group group-moderate">
-              <h4 className="group-title">Moderate Risks</h4>
-              {moderateWarnings.map((warning, index) => {
-                const relevant = isWarningRelevant(warning);
-                return (
-                  <div key={`mod-${index}`} className={`interaction-card ${warning.class} ${relevant ? 'relevant-warning' : ''}`}>
-                    <span className="severity-badge">{warning.label}</span>
-                    <strong>{warning.drug_name}</strong>
-                    <p>
-                      <strong>Test:</strong> {warning.lab_test_name}<br/>
-                      <strong>Effect:</strong> {warning.effect}<br/>
-                      {warning.description}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <LabWarningList warnings={labWarnings} isRelevant={isWarningRelevant} />
         </div>
       </div>
     </div>

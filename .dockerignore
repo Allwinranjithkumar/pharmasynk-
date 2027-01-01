@@ -1,0 +1,10 @@
+node_modules
+**/node_modules
+**/dist
+**/__pycache__
+.git
+.env
+data
+drugbank
+**/*.zip
+**/*.xml

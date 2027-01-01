@@ -1,10 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import AsyncSelect from 'react-select/async';
-import axios from 'axios';
-
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
+import { api, errorMessage, searchDrugs } from './api';
 
 const customSelectStyles = {
   control: (provided) => ({
@@ -24,33 +20,23 @@ function Monograph() {
   const [selectedDrug, setSelectedDrug] = useState(null);
   const [monograph, setMonograph] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
-
-  const loadDrugOptions = (inputValue) => {
-    if (inputValue.length < 3) return Promise.resolve([]);
-    return apiClient.get(`/search-drugs?query=${inputValue}`)
-      .then(res => res.data.map(drug => ({ 
-        label: drug.name, 
-        value: drug.name, 
-        id: drug.drugbank_id 
-      })));
-  };
+  const [error, setError] = useState('');
 
   const handleDrugSelect = (option) => {
     setSelectedDrug(option);
+    setError('');
+    setMonograph(null);
     if (option && option.id) {
       setIsLoading(true);
-      apiClient.get(`/drug/${option.id}/monograph`)
+      api.get(`/drug/${option.id}/monograph`)
         .then(res => {
           setMonograph(res.data);
           setIsLoading(false);
         })
         .catch(err => {
-          console.error("Error fetching monograph:", err);
-          setMonograph(null);
+          setError(errorMessage(err));
           setIsLoading(false);
         });
-    } else {
-      setMonograph(null);
     }
   };
 
@@ -62,11 +48,10 @@ function Monograph() {
         <h2 style={{color: '#2c3e50', marginBottom: '15px'}}>Drug Monograph Lookup</h2>
         <div style={{maxWidth: '600px', margin: '0 auto'}}>
           <AsyncSelect
-            cacheOptions
-            loadOptions={loadDrugOptions}
+            loadOptions={searchDrugs}
             onChange={handleDrugSelect}
             value={selectedDrug}
-            placeholder="Type drug name (e.g., Aspirin)..."
+            placeholder="Type at least 3 letters of a drug name..."
             styles={customSelectStyles}
           />
         </div>
@@ -82,11 +67,11 @@ function Monograph() {
             <h1 style={{margin: 0, color: '#2c3e50', fontSize: '2.2rem'}}>{monograph.name}</h1>
             {monograph.brand_names && (
                 <div style={{marginTop: '5px', fontSize: '0.95rem', color: '#666', fontStyle: 'italic'}}>
-                    <strong>Common Brands:</strong> {monograph.brand_names}
+                    <strong>Common Brands:</strong> {shorten(monograph.brand_names)}
                 </div>
             )}
             <div style={{marginTop: '10px', display: 'flex', gap: '10px', flexWrap: 'wrap'}}>
-               {monograph.categories && monograph.categories.split(',').slice(0, 3).map((cat, i) => (
+               {monograph.categories && monograph.categories.split(';').slice(0, 3).map((cat, i) => (
                  <span key={i} style={{background: '#e1f5fe', color: '#0288d1', padding: '4px 10px', borderRadius: '15px', fontSize: '0.85rem', fontWeight: 'bold'}}>
                    {cat.trim()}
                  </span>
@@ -97,7 +82,7 @@ function Monograph() {
             </div>
           </div>
 
-          <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(500px, 1fr))', gap: '25px'}}>
+          <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(500px, 100%), 1fr))', gap: '25px'}}>
             
             <div className="mono-col">
               <Section title="1. Description & Indication">
@@ -121,7 +106,7 @@ function Monograph() {
                 <div>{formatText(monograph.dosage_forms)}</div>
                 <div style={{marginTop: '15px'}}></div>
                 <InfoLabel text="Food Interactions" />
-                <div>{formatText(monograph.food_interactions || 'None reported.')}</div>
+                <div>{formatText(monograph.food_interactions)}</div>
               </Section>
             </div>
 
@@ -135,11 +120,11 @@ function Monograph() {
               </Section>
 
               <Section title="5. Safety & Toxicity" color="#e74c3c">
-                <p style={{color: '#c0392b'}}>{formatText(monograph.toxicity || 'No specific toxicity data available.')}</p>
+                <p style={{color: '#c0392b'}}>{formatText(monograph.toxicity)}</p>
               </Section>
 
               <Section title="6. Synonyms & Other Names">
-                <p style={{fontSize: '0.9rem', color: '#555'}}>{monograph.synonyms || 'N/A'}</p>
+                <p style={{fontSize: '0.9rem', color: '#555'}}>{monograph.synonyms ? shorten(monograph.synonyms) : NOT_RECORDED}</p>
               </Section>
             </div>
 
@@ -147,20 +132,25 @@ function Monograph() {
         </div>
       )}
 
-      {!isLoading && !monograph && selectedDrug && (
-        <div style={{textAlign: 'center', padding: '40px', color: '#999'}}>
-          No monograph data found for this drug.
-        </div>
-      )}
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
     </div>
   );
 }
 
 // --- HELPER COMPONENTS ---
 
+// Missing text is not the same as "none known"
+const NOT_RECORDED = 'Not in the drug database.';
+
+/** One line from a list with one name per line. */
+const shorten = (list, limit = 20) => {
+  const names = list.split('\n');
+  return names.slice(0, limit).join(', ') + (names.length > limit ? ` and ${names.length - limit} more` : '');
+};
+
 // 1. Text Parser: Converts **Bold** text to HTML <strong> tags
 const formatText = (text) => {
-  if (!text) return "N/A";
+  if (!text) return NOT_RECORDED;
   // Split the string by the ** markers
   const parts = text.split(/(\*\*.*?\*\*)/g);
   return parts.map((part, index) => {

@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { useEffect, useState } from 'react';
+import { api, errorMessage, showError } from './api';
+import { today } from './util';
 
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
-
-function PatientRoster({ onPatientSelect }) {
+function PatientRoster({ onPatientSelect, isOpening }) {
   const [patients, setPatients] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [loadState, setLoadState] = useState('Loading...'); // '' once loaded, otherwise what to show
+  const [removed, setRemoved] = useState(null); // the patient that "Undo" brings back
   
   // New Patient Form State
   const [showAddForm, setShowAddForm] = useState(false);
@@ -20,7 +19,7 @@ function PatientRoster({ onPatientSelect }) {
     try {
       const saved = localStorage.getItem('pinnedPatients');
       return saved ? JSON.parse(saved) : [];
-    } catch (e) {
+    } catch {
       return [];
     }
   });
@@ -34,15 +33,12 @@ function PatientRoster({ onPatientSelect }) {
   }, [pinnedPatientIds]);
 
   const loadPatients = () => {
-    apiClient.get('/patients')
+    api.get('/patients')
       .then(response => {
-        if (Array.isArray(response.data)) {
-          setPatients(response.data);
-        } else {
-          setPatients([]);
-        }
+        setPatients(response.data);
+        setLoadState('');
       })
-      .catch(error => console.error(error));
+      .catch(error => setLoadState(`The patients could not be loaded. ${errorMessage(error)}`));
   };
 
   const handleInputChange = (e) => {
@@ -59,34 +55,38 @@ function PatientRoster({ onPatientSelect }) {
     const payload = {
         first_name: newPatient.first_name,
         last_name: newPatient.last_name,
-        age: parseInt(newPatient.age) || 0,
-        sex: newPatient.sex || 'Unknown',
-        emr_id: newPatient.emr_patient_id 
+        age: newPatient.age === '' ? null : Number(newPatient.age),
+        sex: newPatient.sex || null,
+        emr_id: newPatient.emr_patient_id.trim()
     };
 
-    apiClient.post('/patients', payload)
+    api.post('/patients', payload)
       .then(() => {
         loadPatients();
         setShowAddForm(false);
         setNewPatient({ first_name: '', last_name: '', age: '', sex: '', emr_patient_id: '' });
       })
-      .catch(err => {
-          console.error(err);
-          alert("Error creating patient. IP Number might already exist.");
-      });
+      .catch(showError('The patient was not registered.'));
   };
 
-  const handleDeletePatient = (id) => {
-    if (window.confirm("Are you sure you want to completely remove this patient from the database?")) {
-      apiClient.delete(`/patients/${id}`)
-        .then(() => {
-          loadPatients();
-          if (pinnedPatientIds.includes(id)) {
-            setPinnedPatientIds(pinnedPatientIds.filter(pid => pid !== id));
-          }
-        })
-        .catch(err => console.error(err));
-    }
+  const handleDeletePatient = (patient) => {
+    const name = `${patient.first_name} ${patient.last_name}`;
+    if (!window.confirm(`Take ${name} off the roster? The records are kept.`)) return;
+    api.delete(`/patient/${patient.patient_id}`)
+      .then(() => {
+        loadPatients();
+        setRemoved({ id: patient.patient_id, name });
+      })
+      .catch(showError('The patient was not removed.'));
+  };
+
+  const handleUndo = () => {
+    api.post(`/patient/${removed.id}/restore`)
+      .then(() => {
+        setRemoved(null);
+        loadPatients();
+      })
+      .catch(showError('The patient was not restored.'));
   };
 
   const togglePin = (patientId) => {
@@ -98,17 +98,18 @@ function PatientRoster({ onPatientSelect }) {
   };
 
   const handleExport = () => {
-    apiClient.get('/export/patients/csv', { responseType: 'blob' })
+    api.get('/export/patients/csv', { responseType: 'blob' })
       .then((response) => {
         const url = window.URL.createObjectURL(new Blob([response.data]));
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', `Patient_Roster_${new Date().toISOString().slice(0,10)}.csv`);
+        link.setAttribute('download', `Patient_Roster_${today()}.csv`);
         document.body.appendChild(link);
         link.click();
         link.remove();
+        window.URL.revokeObjectURL(url);
       })
-      .catch((error) => console.error("Export failed:", error));
+      .catch(() => alert('The export failed. Try again.'));
   };
 
   // --- FILTER LOGIC ---
@@ -183,6 +184,13 @@ function PatientRoster({ onPatientSelect }) {
         </div>
       )}
 
+      {removed && (
+        <div className="notice notice-info" role="status">
+          {removed.name} was taken off the roster.
+          <button className="edit-btn" onClick={handleUndo}>Undo</button>
+        </div>
+      )}
+
       {/* SEARCH AND FILTER BAR */}
       <div className="roster-search-bar-modern">
         <span className="search-icon">🔍</span>
@@ -209,7 +217,6 @@ function PatientRoster({ onPatientSelect }) {
                 <th>Patient Name</th>
                 <th>Demographics</th>
                 <th>Record ID</th>
-                <th>Admission</th>
                 <th style={{textAlign: 'right', paddingRight: '20px'}}>Action</th>
               </tr>
             </thead>
@@ -229,21 +236,18 @@ function PatientRoster({ onPatientSelect }) {
                       <strong>{patient.first_name} {patient.last_name}</strong>
                     </td>
                     <td className="demographics-cell">
-                      <span className="demo-badge">{patient.age} Yrs</span>
-                      <span className="demo-badge">{patient.sex}</span>
+                      <span className="demo-badge">{patient.age != null ? `${patient.age} Yrs` : 'Age not recorded'}</span>
+                      <span className="demo-badge">{patient.sex || 'Sex not recorded'}</span>
                     </td>
                     <td className="id-cell">
                       <span className="id-badge">{displayIP}</span>
                     </td>
-                    <td className="date-cell">
-                      {patient.admission_date || 'Not Admitted'}
-                    </td>
                     <td style={{textAlign: 'right', paddingRight: '15px'}}>
                       <div className="row-actions">
-                        <button className="btn-open-record" onClick={() => onPatientSelect(patient)}>
+                        <button className="btn-open-record" disabled={isOpening} onClick={() => onPatientSelect(patient)}>
                           Open Chart ➔
                         </button>
-                        <button className="btn-delete-record" onClick={() => handleDeletePatient(patient.patient_id)} title="Delete Record">
+                        <button className="btn-delete-record" onClick={() => handleDeletePatient(patient)} title="Take off the roster">
                           🗑️
                         </button>
                       </div>
@@ -253,11 +257,11 @@ function PatientRoster({ onPatientSelect }) {
               })}
               {filteredPatients.length === 0 && (
                 <tr>
-                  <td colSpan="6" className="empty-state-cell">
+                  <td colSpan="5" className="empty-state-cell">
                     <div className="empty-state-content">
                       <span className="empty-icon">📂</span>
-                      <p>No patients matched your search.</p>
-                      <span className="empty-sub">Try searching by a different name or EMR number.</span>
+                      <p>{loadState || (patients.length ? 'No patients matched your search.' : 'No patients yet.')}</p>
+                      {!loadState && patients.length > 0 && <span className="empty-sub">Try searching by a different name or EMR number.</span>}
                     </div>
                   </td>
                 </tr>
@@ -288,9 +292,9 @@ function PatientRoster({ onPatientSelect }) {
                      </div>
                      <div className="card-mid">
                        <span className="id-pill">{p.emr_patient_id || p.emr_id}</span>
-                       <span className="demo-text">{p.age} Y • {p.sex}</span>
+                       <span className="demo-text">{p.age != null ? `${p.age} Y` : 'Age not recorded'} • {p.sex || 'Sex not recorded'}</span>
                      </div>
-                     <button className="btn-open-full" onClick={() => onPatientSelect(p)}>
+                     <button className="btn-open-full" disabled={isOpening} onClick={() => onPatientSelect(p)}>
                        Open EMR Chart
                      </button>
                    </div>

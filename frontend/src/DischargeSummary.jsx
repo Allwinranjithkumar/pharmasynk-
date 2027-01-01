@@ -1,10 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import AsyncSelect from 'react-select/async';
-import axios from 'axios';
-
-const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000',
-});
+import { api, saveWithAllergyCheck, searchDrugs, showError } from './api';
+import { allergyText, formatDate } from './util';
 
 // --- CUSTOM STYLES FOR REACT-SELECT (FORCE WRAPPING) ---
 const customSelectStyles = {
@@ -64,25 +61,13 @@ function DischargeSummary({ localPatientId, patientProfile }) {
   const [pastSummaries, setPastSummaries] = useState([]);
   const [editingSummary, setEditingSummary] = useState(null);
 
-  const loadDrugOptions = (inputValue) => {
-    if (inputValue.length < 3) return Promise.resolve([]);
-    return apiClient.get(`/search-drugs?query=${inputValue}`)
-      .then(res => res.data.map(drug => ({ label: drug.name, value: drug.name })));
-  };
-
-  useEffect(() => {
-    if (localPatientId) {
-      loadHistory();
-    }
+  const loadHistory = useCallback(() => {
+    api.get(`/patient/${localPatientId}/discharge_history`)
+      .then(response => setPastSummaries(response.data))
+      .catch(showError('Past discharge summaries could not be loaded.'));
   }, [localPatientId]);
 
-  const loadHistory = () => {
-    apiClient.get(`/patient/${localPatientId}/discharge_history`)
-      .then(response => {
-        setPastSummaries(response.data);
-      })
-      .catch(error => console.error("Error loading history:", error));
-  };
+  useEffect(loadHistory, [loadHistory]);
 
   const handleRowChange = (index, field, value) => {
     const newRows = [...medRows];
@@ -120,14 +105,12 @@ function DischargeSummary({ localPatientId, patientProfile }) {
 
   const handleDeleteClick = (summaryId) => {
     if (window.confirm("Are you sure you want to delete this discharge summary?")) {
-      apiClient.delete(`/discharge/${summaryId}`)
+      api.delete(`/discharge/${summaryId}`)
         .then(() => {
           setPastSummaries(pastSummaries.filter(s => s.summary_id !== summaryId));
+          if (editingSummary?.summary_id === summaryId) handleCancelEdit();
         })
-        .catch(err => {
-          console.error("Error deleting summary:", err);
-          alert("Failed to delete summary.");
-        });
+        .catch(showError('The discharge summary was not deleted.'));
     }
   };
 
@@ -138,40 +121,24 @@ function DischargeSummary({ localPatientId, patientProfile }) {
     setMedRows(createInitialRows());
   };
 
-  const handleSaveOrUpdate = () => {
+  const handleSaveOrUpdate = async () => {
     setIsLoading(true);
-    const validMeds = medRows.filter(row => row.drug_name && row.drug_name.trim() !== '');
-    
-    const payload = {
-      diagnosis: diagnosis,
-      medication_list: validMeds,
-      general_instructions: generalInstructions
-    };
-
-    if (editingSummary) {
-      apiClient.put(`/discharge/${editingSummary.summary_id}`, payload)
-        .then(res => {
-          alert("Discharge Plan Updated!");
-          handleCancelEdit();
-          loadHistory();
-          setIsLoading(false);
-        })
-        .catch(err => {
-          console.error(err);
-          setIsLoading(false);
-        });
-    } else {
-      apiClient.post(`/patient/${localPatientId}/discharge`, payload)
-        .then(res => {
-          alert("Discharge Plan Saved!");
-          handleCancelEdit();
-          loadHistory();
-          setIsLoading(false);
-        })
-        .catch(err => {
-          console.error(err);
-          setIsLoading(false);
-        });
+    const medication_list = medRows.filter(row => row.drug_name && row.drug_name.trim() !== '');
+    try {
+      const res = await saveWithAllergyCheck((allergy_override) => {
+        const payload = { diagnosis, medication_list, general_instructions: generalInstructions, allergy_override };
+        return editingSummary
+          ? api.put(`/discharge/${editingSummary.summary_id}`, payload)
+          : api.post(`/patient/${localPatientId}/discharge`, payload);
+      });
+      if (!res) return; // stopped at the allergy alert
+      alert(editingSummary ? "Discharge Plan Updated!" : "Discharge Plan Saved!");
+      handleCancelEdit();
+      loadHistory();
+    } catch (error) {
+      showError('The discharge plan was not saved.')(error);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -187,8 +154,9 @@ function DischargeSummary({ localPatientId, patientProfile }) {
           <h1>Pharmacist Discharge Plan</h1>
           <div className="patient-info-grid">
             <div><strong>Name:</strong> {patientProfile.first_name} {patientProfile.last_name}</div>
-            <div><strong>Age/Sex:</strong> {patientProfile.age || 'N/A'} / {patientProfile.sex || 'N/A'}</div>
+            <div><strong>Age/Sex:</strong> {patientProfile.age ?? 'N/A'} / {patientProfile.sex || 'N/A'}</div>
             <div><strong>IP/OP No:</strong> {patientProfile.emr_id || 'N/A'}</div>
+            <div><strong>Allergies:</strong> {allergyText(patientProfile)}</div>
             <div><strong>Date:</strong> {new Date().toLocaleDateString()}</div>
           </div>
         </div>
@@ -226,8 +194,8 @@ function DischargeSummary({ localPatientId, patientProfile }) {
                   
                   <td className="drug-select-cell" style={{verticalAlign: 'top'}}>
                     <AsyncSelect 
-                      cacheOptions 
-                      loadOptions={loadDrugOptions} 
+                      
+                      loadOptions={searchDrugs} 
                       defaultOptions
                       onChange={(opt) => handleDrugSelect(index, opt)}
                       value={row.drug_name ? {label: row.drug_name, value: row.drug_name} : null}
@@ -306,7 +274,7 @@ function DischargeSummary({ localPatientId, patientProfile }) {
             <div key={summary.summary_id} className="history-card">
               <div className="history-card-header">
                 <div>
-                  <strong>Date: {new Date(summary.created_at).toLocaleDateString()}</strong>
+                  <strong>Date: {formatDate(summary.created_at)}</strong>
                   <br/>
                   <span style={{fontSize: '0.9em', color: '#666'}}>Diag: {summary.diagnosis || 'None'}</span>
                 </div>
@@ -333,6 +301,7 @@ function DischargeSummary({ localPatientId, patientProfile }) {
                 <ul>
                   <li>{summary.medication_list?.length || 0} Meds Prescribed</li>
                 </ul>
+                {summary.allergy_override && <p><strong>Saved despite an allergy alert:</strong> {summary.allergy_override}</p>}
               </div>
             </div>
           ))}
